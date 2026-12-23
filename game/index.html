@@ -3,6 +3,13 @@
 <head>
 <meta charset="utf-8">
 <title>Harbor Kart GP</title>
+<!--
+  Harbor Kart GP: a top-down kart racer in one self-contained page.
+  Everything is drawn on a single 1280x800 canvas with plain 2D calls —
+  no images, no fonts to load, no network — so the file plays offline
+  exactly as it does served. The DOM is only the title/finish panels
+  floating over the canvas; all race state lives in the script below.
+-->
 <style>
   html,body{margin:0;height:100%;background:#123;overflow:hidden;
     font-family:'Trebuchet MS',Verdana,sans-serif;color:#fff}
@@ -45,7 +52,12 @@
 </div>
 <script>
 'use strict';
-// ---------- track: a closed harbor loop from control points ----------
+// ---------- track geometry ----------
+// The circuit is a closed loop through hand-placed control points,
+// smoothed with a Catmull-Rom spline into evenly indexed samples.
+// Everything else in the game — lap counting, AI steering, item
+// placement, off-road detection — is expressed in sample indices,
+// which keeps the logic simple and frame-rate independent.
 const CTRL = [
   [300,620],[180,470],[210,300],[380,190],[600,150],[820,190],
   [1010,150],[1130,280],[1060,430],[1140,580],[960,680],[720,630],
@@ -66,11 +78,16 @@ const SAMPLES = [];
   }
 })();
 const N = SAMPLES.length, HALF_W = 46;
+// Indexing wraps, so callers never special-case the start line.
 function sampleAt(i){ return SAMPLES[((i % N) + N) % N]; }
 function headingAt(i){
   const a = sampleAt(i-2), b = sampleAt(i+2);
   return Math.atan2(b[1]-a[1], b[0]-a[0]);
 }
+// Nearest sample to a point, searched only near a hint index: karts
+// move a few samples per frame, so a ±30 window is plenty and avoids
+// snapping to a parallel stretch of track across the infield. `raw`
+// keeps the unwrapped index so progress can accumulate past N.
 function nearestIdx(x, y, hint){
   let best = hint, bestD = 1e18;
   for (let k = -30; k <= 30; k++) {
@@ -81,7 +98,10 @@ function nearestIdx(x, y, hint){
   return { idx: ((best % N) + N) % N, dist: Math.sqrt(bestD), raw: best };
 }
 
-// ---------- scenery, placed once with a fixed seed ----------
+// ---------- scenery ----------
+// Trees and houses are scattered once at load with a fixed-seed LCG,
+// so every player sees the same harbor and screenshots are stable.
+// Candidates too close to the racing surface are rejected.
 let seed = 1234567;
 function rnd(){ seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
 const TREES = [], HOUSES = [];
@@ -104,19 +124,24 @@ for (let i = 0; i < 500 && HOUSES.length < 14; i++) {
   if (ok) HOUSES.push([x, y, ['#f4a261','#e9c46a','#f1fa8c','#ffb4a2','#b8f2e6'][i % 5]]);
 }
 
-// item boxes and boost pads sit on the racing line
+// Item boxes and boost pads sit on the racing line at fixed sample
+// indices, spread around the lap so there is always one in reach.
 const BOX_AT = [40, 95, 150, 205, 260, 315];
 const PAD_AT = [68, 178, 288];
 let boxes = BOX_AT.map(i => ({ i, taken: 0 }));
 let bananas = [];
 
-// ---------- karts ----------
+// ---------- karts and race state ----------
 const COLORS = ['#e63946','#457b9d','#2a9d8f','#f4a261','#9b5de5','#00bbf9','#f15bb5','#fee440'];
 const NAMES = ['YOU','MILO','PIP','JUNO','REX','ADA','SOL','IVY'];
 const LAPS = 3;
 let karts = [], state = 'title', countT = 0, raceT = 0, finishOrder = [];
 const keys = {};
 
+// Eight karts on a two-wide grid behind the start line, player first.
+// `prog` starts negative (before the line) so lap 1 begins cleanly
+// when progress crosses zero; AI skill and preferred lane vary a
+// little per kart so the pack strings out instead of moving as one.
 function makeKarts(){
   karts = [];
   finishOrder = []; bananas = [];
@@ -137,6 +162,8 @@ function makeKarts(){
 }
 makeKarts();
 
+// Teleport a kart onto the track at a sample index and lateral
+// offset; used by the R reset and by the screenshot presets.
 function placeAt(kart, idx, lat){
   const p = sampleAt(idx), h = headingAt(idx);
   kart.x = p[0] - Math.sin(h)*lat; kart.y = p[1] + Math.cos(h)*lat;
@@ -150,10 +177,14 @@ function useItem(kart){
   kart.item = null;
 }
 
+// One physics step for one kart. Player input and AI both reduce to
+// a steer/throttle pair, so handling, surfaces and items behave
+// identically for everyone — the AI wins or loses on its line, not
+// on different physics.
 function stepKart(kart, dt){
   const near = nearestIdx(kart.x, kart.y, kart.idx);
   const offRoad = near.dist > HALF_W;
-  // lap bookkeeping from raw progress across the start line
+  // Lap bookkeeping from unwrapped progress across the start line.
   const prevProg = kart.prog;
   let delta = near.raw - kart.idx;
   if (delta > N/2) delta -= N; if (delta < -N/2) delta += N;
@@ -173,8 +204,9 @@ function stepKart(kart, dt){
     if (keys.Space) { useItem(kart); keys.Space = false; }
     if (keys.KeyR) { placeAt(kart, kart.idx, 0); kart.v = 0; keys.KeyR = false; }
   } else {
-    // aim at a point up the racing line, in this kart's lane,
-    // wandering the lane a little so the pack feels alive
+    // AI: aim at a look-ahead point on the racing line, offset into
+    // this kart's lane. The lane wanders slowly so rivals don't run
+    // on rails, and they lift off when the corner is sharp.
     const look = kart.idx + 16 + Math.floor(Math.abs(kart.v) * 0.10);
     const p = sampleAt(look), h = headingAt(look);
     const lane = kart.lane + Math.sin(raceT*0.35 + kart.k*2.1) * 9;
@@ -187,6 +219,9 @@ function stepKart(kart, dt){
     if (kart.item && rnd() < dt*0.25) useItem(kart);
   }
 
+  // A banana spin takes the controls away briefly; grass caps top
+  // speed hard, boost raises it — the two surface effects that make
+  // cutting corners a real decision.
   if (kart.spin > 0) { kart.spin -= dt; steer = 0; throttle = 0; kart.a += dt*11; }
   const top = (kart.player ? 252 : 252 * kart.skill) * (offRoad ? 0.42 : 1)
             * (kart.boost > 0 ? 1.55 : 1);
@@ -201,13 +236,13 @@ function stepKart(kart, dt){
   kart.x = Math.max(16, Math.min(1264, kart.x));
   kart.y = Math.max(16, Math.min(784, kart.y));
 
-  // boost pads
+  // Boost pads: driving over the chevrons grants a short boost.
   for (const pi of PAD_AT) {
     const p = sampleAt(pi);
     if ((p[0]-kart.x)*(p[0]-kart.x) + (p[1]-kart.y)*(p[1]-kart.y) < 34*34)
       kart.boost = Math.max(kart.boost, 0.9);
   }
-  // item boxes
+  // Item boxes: one item at a time, box respawns after a few seconds.
   for (const b of boxes) {
     if (b.taken > 0 || kart.item) continue;
     const p = sampleAt(b.i);
@@ -216,7 +251,7 @@ function stepKart(kart, dt){
       b.taken = 6;
     }
   }
-  // bananas
+  // Bananas: dropped behind the kart that used them, live ~25s.
   for (const bn of bananas) {
     if (bn.life > 0 && kart.spin <= 0 &&
         (bn.x-kart.x)*(bn.x-kart.x) + (bn.y-kart.y)*(bn.y-kart.y) < 20*20) {
@@ -225,6 +260,7 @@ function stepKart(kart, dt){
   }
 }
 
+// Finished karts rank by finish time, the rest by track progress.
 function standings(){
   return [...karts].sort((a, b) =>
     (a.finished || 1e9) - (b.finished || 1e9) || b.prog - a.prog);
@@ -246,6 +282,8 @@ function endRace(){
 }
 
 // ---------- drawing ----------
+// Painter's order: ground, water, scenery, track and pickups first,
+// then karts sorted by y (lower overlaps higher), then the HUD.
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 function pathTrack(width, style){
   ctx.strokeStyle = style; ctx.lineWidth = width;
@@ -264,12 +302,12 @@ function drawKart(kart){
   ctx.fillStyle = '#1b1b1b';
   for (const [wx, wy] of [[12,-13],[12,13],[-13,-13],[-13,13]])
     ctx.fillRect(wx-6, wy-4, 12, 8);
-  // body
+  // body with a white nose stripe
   ctx.fillStyle = kart.color;
   ctx.beginPath(); ctx.roundRect(-19, -12, 38, 24, 9); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,.85)';
   ctx.beginPath(); ctx.roundRect(6, -12, 7, 24, 3); ctx.fill();
-  // spoiler + seat + driver helmet
+  // spoiler, seat and driver helmet (gold for the player)
   ctx.fillStyle = kart.color;
   ctx.fillRect(-22, -15, 6, 30);
   ctx.fillStyle = '#263238';
@@ -285,6 +323,7 @@ function drawKart(kart){
     ctx.closePath(); ctx.fill();
   }
   ctx.restore();
+  // marker arrow so the player can always find their kart in the pack
   if (kart.player) {
     ctx.fillStyle = '#ffd23f';
     ctx.beginPath();
@@ -293,7 +332,7 @@ function drawKart(kart){
   }
 }
 function draw(){
-  // sunset harbor: water top-left, grass everywhere else
+  // grass with mowing stripes, harbor water in the top-left
   const g = ctx.createLinearGradient(0, 0, 0, 800);
   g.addColorStop(0, '#7ec850'); g.addColorStop(1, '#4e9b3a');
   ctx.fillStyle = g; ctx.fillRect(0, 0, 1280, 800);
@@ -314,7 +353,7 @@ function draw(){
     ctx.arc(50 + i*52, 46 + (i%3)*34, 17, 0.15*Math.PI, 0.85*Math.PI);
     ctx.stroke();
   }
-  // sun + clouds
+  // sun and clouds
   ctx.fillStyle = '#ffd23f';
   ctx.beginPath(); ctx.arc(1185, 74, 40, 0, 7); ctx.fill();
   ctx.fillStyle = 'rgba(255,244,214,.95)';
@@ -323,7 +362,7 @@ function draw(){
     ctx.arc(cx, cy, 26*s, 0, 7); ctx.arc(cx+30*s, cy+4*s, 20*s, 0, 7);
     ctx.arc(cx-30*s, cy+5*s, 19*s, 0, 7); ctx.fill();
   }
-  // houses and trees under the track edges
+  // harbor houses
   for (const [x, y, c] of HOUSES) {
     ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(x-19, y-13, 42, 34);
     ctx.fillStyle = c; ctx.fillRect(x-21, y-16, 42, 34);
@@ -332,7 +371,7 @@ function draw(){
     ctx.lineTo(x+25, y-16); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#fff8e1'; ctx.fillRect(x-6, y-4, 12, 22);
   }
-  // track: kerbs, asphalt, centre dashes
+  // track surface: red/white kerbs under asphalt, dashed centre line
   pathTrack(HALF_W*2 + 16, '#e63946');
   ctx.setLineDash([26, 26]); ctx.lineDashOffset = 26;
   pathTrack(HALF_W*2 + 16, '#f8f9fa');
@@ -342,7 +381,7 @@ function draw(){
   ctx.setLineDash([18, 22]);
   pathTrack(4, 'rgba(255,255,255,.75)');
   ctx.setLineDash([]);
-  // start line chequers
+  // chequered start line across the track at sample 0
   const sp = sampleAt(0), sh = headingAt(0);
   ctx.save(); ctx.translate(sp[0], sp[1]); ctx.rotate(sh);
   for (let r = 0; r < 2; r++) for (let c = 0; c < 8; c++) {
@@ -350,7 +389,7 @@ function draw(){
     ctx.fillRect(r*11 - 11, c*(HALF_W*2/8) - HALF_W, 11, HALF_W*2/8);
   }
   ctx.restore();
-  // boost pads
+  // chevron boost pads
   for (const pi of PAD_AT) {
     const p = sampleAt(pi), h = headingAt(pi);
     ctx.save(); ctx.translate(p[0], p[1]); ctx.rotate(h);
@@ -362,7 +401,7 @@ function draw(){
     }
     ctx.restore();
   }
-  // item boxes, bobbing
+  // item boxes, gently bobbing so they read as pickups
   const bob = Math.sin(performance.now()/280) * 3;
   for (const b of boxes) {
     if (b.taken > 0) continue;
@@ -382,6 +421,7 @@ function draw(){
     ctx.font = '24px serif'; ctx.textAlign = 'center';
     ctx.fillText('🍌', bn.x, bn.y + 8);
   }
+  // trees last among scenery so canopies overlap the kerbs slightly
   for (const [x, y, r] of TREES) {
     ctx.fillStyle = 'rgba(0,0,0,.22)';
     ctx.beginPath(); ctx.arc(x+4, y+5, r, 0, 7); ctx.fill();
@@ -408,7 +448,7 @@ function drawHud(){
   ctx.fillText('⏱ ' + fmtTime(raceT), 36, 92);
   ctx.fillText(me.item === 'boost' ? '🚀 BOOST [Space]'
              : me.item === 'banana' ? '🍌 BANANA [Space]' : 'item: —', 150, 92);
-  // live standings, right side
+  // live standings tower on the right
   ctx.fillStyle = 'rgba(10,24,44,.72)';
   ctx.beginPath(); ctx.roundRect(1078, 150, 184, 8*27 + 16, 14); ctx.fill();
   ctx.font = 'bold 19px Trebuchet MS';
@@ -426,7 +466,9 @@ function drawHud(){
   }
 }
 
-// ---------- loop ----------
+// ---------- main loop ----------
+// dt is clamped so a backgrounded tab doesn't teleport the karts
+// when it regains focus.
 let last = performance.now();
 function frame(now){
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
@@ -439,7 +481,8 @@ function frame(now){
     for (const bn of bananas) if (bn.life > 0) bn.life -= dt;
     bananas = bananas.filter(bn => bn.life > 0);
     for (const kart of karts) if (!kart.finished || kart.player) stepKart(kart, dt);
-    // gentle kart-to-kart bumps
+    // gentle kart-to-kart bumps: positional separation only, no
+    // velocity exchange, so contact nudges rather than launches
     for (let i = 0; i < 8; i++) for (let j = i+1; j < 8; j++) {
       const a = karts[i], b = karts[j];
       const dx = b.x - a.x, dy = b.y - a.y, d2 = dx*dx + dy*dy;
@@ -468,7 +511,9 @@ function startRace(){
 document.getElementById('startBtn').addEventListener('click', startRace);
 document.getElementById('againBtn').addEventListener('click', startRace);
 
-// ---- screenshot presets: real states of the same game ----
+// ---- screenshot presets (?shot=play / ?shot=finish) ----
+// Real states of the same game, arranged deterministically so the
+// submitted screenshots show actual gameplay rather than mock-ups.
 const shot = new URLSearchParams(location.search).get('shot');
 if (shot === 'play') {
   document.getElementById('title').style.display = 'none';

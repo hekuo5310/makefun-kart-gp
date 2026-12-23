@@ -1,16 +1,15 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// Harbor Kart GP — entry for best-kart-racer-game-20261222-1600 (Node 22, standard library only).
 //
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// The game itself is the static site under game/ (a single self-contained
+// index.html: no library, no assets, no network request, so a desktop
+// browser can load it offline). This program is only the hand-in step: it
+// copies game/ and screenshots/ from beside this file into the output
+// directory and writes dossier.json, the summary the judge reads, using
+// the vendored make.fun library under vendor/.
+//
+// Locally, MAKEFUN_OUTPUT_DIR stands in for the grader's /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node --experimental-strip-types main.ts
+// Then inspect out/dossier.json, or just open game/index.html to play.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
@@ -19,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
+// Resolve paths relative to this file, not the caller's cwd, so the
+// hand-in works no matter where node is invoked from.
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
@@ -27,10 +28,12 @@ cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
-// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
-// screenshots/ and dossier.json).
+// The scorer's caps, mirrored here so a local run refuses exactly what
+// the scorer would refuse: at most 4 screenshots of 256 KiB each, at
+// most 993 entries and 48 MiB under game/, no game/ path over 1000
+// bytes (game/ shares the output directory's own entry budget with
+// screenshots/ and dossier.json). text_max_bytes bounds the dossier
+// text itself.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -45,19 +48,23 @@ try {
   );
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
-  // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
-  // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
+  // buildDossier stops at its first refusal; a local run should show
+  // every problem at once, each path with the cap it breaks, because
+  // the grader does not hand the run's output back. Exit non-zero so
+  // scripts notice the missing dossier.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
 }
 
-// ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
+// ---- dossier refusals: shared verbatim across make.fun game/app kits ----
 
 /**
- * Every refusal buildDossier would make of `dir` under `caps`, one line each, where buildDossier itself stops at the
- * first: a cap (`dossier cap:`) with the path over it and what was measured, a count or bytes, or another rule a file
- * breaks (`dossier:`). `root` is the directory the kit hands in, game or app. It reads only directory listings and
- * each screenshot's first 8 bytes.
+ * Every refusal buildDossier would make of `dir` under `caps`, one line
+ * each, where buildDossier itself stops at the first: a cap violation
+ * (`dossier cap:`) naming the path and the measured count or bytes, or
+ * another rule a file breaks (`dossier:`). `root` is the handed-in
+ * directory, game or app. Only directory listings and each
+ * screenshot's first 8 bytes are read, so this stays cheap.
  */
 function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): string[] {
   const found: string[] = [];
@@ -79,7 +86,8 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     }
   };
 
-  // The tree, walked as buildDossier walks it: every file, directory and link is an entry, and the files' sizes are summed.
+  // Walk the tree the way buildDossier walks it: files, directories
+  // and links all count as entries, and file sizes are summed.
   const treeDir = join(dir, root);
   const maxEntries = cap('max_files') ?? Infinity;
   const maxTreeBytes = cap('max_bytes') ?? Infinity;
@@ -89,7 +97,8 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     const files: { path: string; bytes: number }[] = [];
     const directories: string[] = [];
     const longPaths: string[] = [];
-    // The entries in each directory at the tree's root, at any depth: where a count over the cap comes from.
+    // Entries under each top-level name, so an over-cap count can
+    // point at where the bulk actually sits.
     const under = new Map<string, number>();
     let entries = 0;
     const stack = [''];
@@ -127,7 +136,8 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
     else if (index.bytes > INDEX_HTML_MAX_BYTES) found.push(`dossier cap: ${root}/index.html is ${n(index.bytes)} bytes (max ${n(INDEX_HTML_MAX_BYTES)})`);
   }
 
-  // screenshots/: its plain files whose names do not start with '.', in name order, as buildDossier reads them.
+  // screenshots/: plain files not starting with '.', in name order,
+  // matching how buildDossier reads them (first by name is the cover).
   const shotsDir = join(dir, 'screenshots');
   const maxShots = Math.min(caps.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
   const maxShotBytes = Math.min(caps.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
@@ -160,13 +170,14 @@ function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): 
   return found;
 }
 
-/** What main.ts prints on stderr when buildDossier refuses: every refusal dossierRefusals finds, then buildDossier's own words. */
+/** The stderr report when buildDossier refuses: every refusal found, then buildDossier's own words. */
 function refusalReport(dir: string, root: 'game' | 'app', caps: DossierCaps, err: Error): string {
   let found: string[] = [];
   try {
     found = dossierRefusals(dir, root, caps);
   } catch {
-    // A file that went away mid-walk: buildDossier's own words below still name what it refused.
+    // A file vanished mid-walk; buildDossier's own message below
+    // still names what it refused, so fall through with that alone.
   }
   if (found.length === 0) return `main.ts: no dossier.json written: ${err.message}`;
   return [
